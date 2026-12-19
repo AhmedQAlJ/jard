@@ -36,6 +36,12 @@ jobs:
       - name: Add Android project
         run: npx cap add android
 
+      - name: Set version
+        run: |
+          V=$(grep -o 'var APPV=[0-9]*' www/index.html | grep -o '[0-9]*')
+          sed -i "s/versionCode 1/versionCode $V/; s/versionName \"1.0\"/versionName \"$V.0\"/" android/app/build.gradle
+          grep -n "versionCode\|versionName" android/app/build.gradle
+
       - name: Install signing key
         env:
           KS: ${{ secrets.JARD_KEYSTORE }}
