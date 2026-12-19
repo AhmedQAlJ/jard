@@ -17,6 +17,8 @@ jobs:
           base64 -d bundle.b64 | tar xz
           base64 -d index.html.b64 | gunzip > www/index.html
           grep -c "var APPV" www/index.html
+          sed -i 's/com.jard.daily/com.jard.daily2/; s/"appName": "[^"]*"/"appName": "جرد القرطاسية"/' capacitor.config.json
+          cat capacitor.config.json
           ls
 
       - uses: actions/setup-node@v4
