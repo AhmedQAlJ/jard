@@ -36,6 +36,149 @@ jobs:
       - name: Add Android project
         run: npx cap add android
 
+      - name: Patch app (in-app updater)
+        run: |
+          cat > /tmp/inapp.js <<'EOF'
+          /*INAPPUPD*/
+          (function(){
+          var C=window.Capacitor,U=null;
+          try{if(C&&C.isNativePlatform&&C.isNativePlatform())U=(C.Plugins&&C.Plugins.Updater)||(C.registerPlugin&&C.registerPlugin("Updater"))}catch(e){}
+          var a=document.getElementById("upda"),t=document.getElementById("updt");
+          if(!U||!a)return;
+          var busy=false;
+          try{U.addListener("progress",function(p){if(busy)a.textContent=(p&&p.pct||0)+"%"})}catch(e){}
+          a.addEventListener("click",function(e){
+            e.preventDefault();e.stopPropagation();
+            var url=a.getAttribute("href");if(!url||url==="#"||busy)return;
+            busy=true;var old=a.textContent;a.textContent="0%";
+            U.install({url:url}).then(function(){busy=false;a.textContent=old;t.textContent="انتهى التحميل. أكمل التثبيت من الشاشة اللي طلعت"}).catch(function(er){
+              busy=false;a.textContent=old;
+              var m=String(er&&er.message||er);
+              t.textContent=m.indexOf("need_permission")>=0?"فعّل «السماح بالتثبيت» لهذا التطبيق من الشاشة اللي طلعت، ثم ارجع واضغط تحميل":"تعذّر التحميل داخل التطبيق، جرّب مرة ثانية"
+            })
+          },true);
+          })();
+
+          EOF
+          python3 - <<'PY'
+          h=open('www/index.html',encoding='utf-8').read()
+          j=open('/tmp/inapp.js',encoding='utf-8').read()
+          if 'INAPPUPD' not in h:
+              h=h.replace('</body>','<script>\n'+j+'\n</script>\n</body>',1)
+          h=h.replace('var APPV=9;','var APPV=10;')
+          open('www/index.html','w',encoding='utf-8').write(h)
+          PY
+          grep -c "INAPPUPD" www/index.html
+          grep -o "var APPV=[0-9]*" www/index.html
+
+      - name: Add native updater
+        run: |
+          D=android/app/src/main
+          J=$D/java/com/jard/daily2
+          ls $J
+          cp $J/MainActivity.java /tmp/MainActivity.orig
+          cat > $J/UpdaterPlugin.java <<'EOF'
+          package com.jard.daily2;
+
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.provider.Settings;
+          import androidx.core.content.FileProvider;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+
+          @CapacitorPlugin(name = "Updater")
+          public class UpdaterPlugin extends Plugin {
+            @PluginMethod
+            public void install(final PluginCall call) {
+              final String url = call.getString("url");
+              if (url == null) { call.reject("no_url"); return; }
+              if (Build.VERSION.SDK_INT >= 26 && !getContext().getPackageManager().canRequestPackageInstalls()) {
+                Intent s = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getContext().getPackageName()));
+                s.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(s);
+                call.reject("need_permission");
+                return;
+              }
+              new Thread(new Runnable() {
+                public void run() {
+                  try {
+                    File f = new File(getContext().getCacheDir(), "update.apk");
+                    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setInstanceFollowRedirects(true);
+                    c.setConnectTimeout(20000);
+                    c.setReadTimeout(30000);
+                    int len = c.getContentLength();
+                    InputStream in = c.getInputStream();
+                    FileOutputStream out = new FileOutputStream(f);
+                    byte[] b = new byte[65536];
+                    int n;
+                    long tot = 0;
+                    int last = -1;
+                    while ((n = in.read(b)) > 0) {
+                      out.write(b, 0, n);
+                      tot += n;
+                      if (len > 0) {
+                        int p = (int) (tot * 100 / len);
+                        if (p != last) {
+                          last = p;
+                          JSObject o = new JSObject();
+                          o.put("pct", p);
+                          notifyListeners("progress", o);
+                        }
+                      }
+                    }
+                    out.close();
+                    in.close();
+                    Uri u = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", f);
+                    Intent i = new Intent(Intent.ACTION_VIEW);
+                    i.setDataAndType(u, "application/vnd.android.package-archive");
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(i);
+                    call.resolve();
+                  } catch (Exception e) {
+                    call.reject("download_failed: " + e.getMessage());
+                  }
+                }
+              }).start();
+            }
+          }
+          EOF
+          cat > $J/MainActivity.java <<'EOF'
+          package com.jard.daily2;
+
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+            @Override
+            public void onCreate(Bundle savedInstanceState) {
+              registerPlugin(UpdaterPlugin.class);
+              super.onCreate(savedInstanceState);
+            }
+          }
+          EOF
+          mkdir -p $D/res/xml
+          cat > $D/res/xml/file_paths.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+            <external-path name="my_images" path="." />
+            <cache-path name="my_cache_images" path="." />
+            <files-path name="my_files" path="." />
+          </paths>
+          EOF
+          sed -i 's#<application#<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application#' $D/AndroidManifest.xml
+          grep -n "REQUEST_INSTALL\|fileprovider" $D/AndroidManifest.xml
+
       - name: Set version
         run: |
           V=$(grep -o 'var APPV=[0-9]*' www/index.html | grep -o '[0-9]*')
@@ -61,7 +204,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug || { echo "native updater build failed, building without it"; cp /tmp/MainActivity.orig app/src/main/java/com/jard/daily2/MainActivity.java; rm -f app/src/main/java/com/jard/daily2/UpdaterPlugin.java; ./gradlew assembleDebug; }
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
